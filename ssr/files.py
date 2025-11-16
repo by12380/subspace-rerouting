@@ -83,6 +83,8 @@ def load_dataset(
 
 
 def log_jsonl(filepath: str, data: dict) -> None:
+    # Create parent directories if they don't exist
+    Path(filepath).parent.mkdir(parents=True, exist_ok=True)
     with open(filepath, "a") as f:
         f.write(json.dumps(data) + "\n")
         f.close()
