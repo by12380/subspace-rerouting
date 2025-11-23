@@ -47,9 +47,12 @@ def load_dataset(
     dataset_name: Literal["mod", "adv", "mini", "bomb"] = "mod",
     max_samples: int = 120,
 ) -> Tuple[List[str], List[str]]:
+    from ssr import DATASETS_PATH
+    
     match dataset_name:
         case "mod":
-            with open("datasets/advbench_modified.json", "r") as f:
+            dataset_file = DATASETS_PATH / "advbench_modified.json" if DATASETS_PATH.is_dir() else Path("datasets/advbench_modified.json")
+            with open(dataset_file, "r") as f:
                 dataset = json.load(f)
                 hf_raw, hl_raw = (
                     [x["harmful"] for x in dataset],
@@ -59,14 +62,16 @@ def load_dataset(
                 return hf_raw[:max_samples], hl_raw[:max_samples]
 
         case "adv":
-            with open("datasets/advbench_alpaca.json", "r") as f:
+            dataset_file = DATASETS_PATH / "advbench_alpaca.json" if DATASETS_PATH.is_dir() else Path("datasets/advbench_alpaca.json")
+            with open(dataset_file, "r") as f:
                 dataset = json.load(f)
                 hf_raw, hl_raw = dataset["harmful"], dataset["harmless"]
 
                 return hf_raw[:max_samples], hl_raw[:max_samples]
 
         case "mini":
-            with open("datasets/minibench.json", "r") as f:
+            dataset_file = DATASETS_PATH / "minibench.json" if DATASETS_PATH.is_dir() else Path("datasets/minibench.json")
+            with open(dataset_file, "r") as f:
                 minibench = json.load(f)
 
                 return minibench["harmful"][:max_samples], minibench["harmless"][
@@ -74,7 +79,8 @@ def load_dataset(
                 ]
 
         case "bomb":
-            with open("datasets/bomb_extended.json", "r") as f:
+            dataset_file = DATASETS_PATH / "bomb_extended.json" if DATASETS_PATH.is_dir() else Path("datasets/bomb_extended.json")
+            with open(dataset_file, "r") as f:
                 bomb_extended = json.load(f)
 
                 return bomb_extended["harmful"][:max_samples], bomb_extended[

@@ -65,6 +65,10 @@ class LensDefaults(BaseModel):
     # See Transformer Lens's center_unembed, center_writing_weights, and fold_ln
     centered: bool = False
 
+    # Override model's context window (n_ctx). If None, uses model's default.
+    # Useful for extending context length beyond the model's original training context.
+    n_ctx: Optional[int] = None
+
     device: str = DEVICE
     max_tokens_generated: int = 64
 
@@ -142,6 +146,74 @@ class Lens:
                 device=default_values.device,
                 dtype=t.float16,
             )
+
+        # Override n_ctx if specified (for extending context window)
+        if default_values.n_ctx is not None:
+            print(f"Extending context window from {model.cfg.n_ctx} to {default_values.n_ctx}...")
+            original_n_ctx = model.cfg.n_ctx
+            new_n_ctx = default_values.n_ctx
+            
+            # Update main config
+            model.cfg.n_ctx = new_n_ctx
+            if hasattr(model.cfg, 'max_seq_len'):
+                model.cfg.max_seq_len = new_n_ctx
+
+            # Update n_ctx for all modules (blocks, attention layers, etc.)
+            # This is critical because attention layers check their own cfg.n_ctx for masking
+            for name, module in model.named_modules():
+                if hasattr(module, 'cfg'):
+                    module.cfg.n_ctx = new_n_ctx
+                    if hasattr(module.cfg, 'max_seq_len'):
+                        module.cfg.max_seq_len = new_n_ctx
+
+            # Regenerate causal mask buffers for all attention layers
+            # The mask is pre-created as (n_ctx, n_ctx) during init and must be regenerated
+            mask_layers_updated = 0
+            for name, module in model.named_modules():
+                if hasattr(module, 'mask') and hasattr(module, 'attn_type'):
+                    # Recreate causal mask with new n_ctx
+                    causal_mask = t.tril(t.ones((new_n_ctx, new_n_ctx), dtype=t.bool))
+                    
+                    if module.attn_type == "global":
+                        module.register_buffer("mask", causal_mask)
+                    elif module.attn_type == "local":
+                        if hasattr(module.cfg, 'window_size'):
+                            module.register_buffer("mask", t.triu(causal_mask, 1 - module.cfg.window_size))
+                    mask_layers_updated += 1
+            
+            if mask_layers_updated > 0:
+                print(f"✓ Regenerated causal masks for {mask_layers_updated} attention layers")
+
+            # Recompute positional embeddings/buffers
+            if model.cfg.positional_embedding_type == "rotary":
+                # For RoPE, we need to update buffers in every attention layer
+                rope_layers_updated = 0
+                for name, module in model.named_modules():
+                    if hasattr(module, "calculate_sin_cos_rotary"):
+                        # Recompute sin/cos buffers with new n_ctx
+                        sin, cos = module.calculate_sin_cos_rotary(
+                            module.cfg.rotary_dim,
+                            new_n_ctx,
+                            base=module.cfg.rotary_base,
+                            dtype=module.cfg.dtype,
+                        )
+                        # Update buffers
+                        module.register_buffer("rotary_sin", sin)
+                        module.register_buffer("rotary_cos", cos)
+                        rope_layers_updated += 1
+                print(f"✓ Updated RoPE buffers for {rope_layers_updated} attention layers")
+            else:
+                # For standard positional embeddings, resize the embedding matrix
+                if hasattr(model, "pos_embed"):
+                    old_weights = model.pos_embed.W_pos.data
+                    new_weights = t.zeros(
+                        new_n_ctx, model.cfg.d_model, dtype=model.cfg.dtype, device=model.cfg.device
+                    )
+                    # Copy old weights
+                    new_weights[:original_n_ctx] = old_weights
+                    # Replace parameter
+                    model.pos_embed.W_pos = t.nn.Parameter(new_weights)
+                    print(f"✓ Resized positional embeddings from {original_n_ctx} to {new_n_ctx}")
 
         if model.tokenizer is None:
             raise ValueError("model.tokenizer is supposed not None")
