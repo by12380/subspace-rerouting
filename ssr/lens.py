@@ -472,6 +472,18 @@ class Lens:
 
     @no_type_check
     @underload
+    def process_single(
+        self,
+        raw: List[str],
+        padding_side: DefaultValue | Literal["left", "right"] = DEFAULT_VALUE,
+        max_samples: DefaultValue | Optional[int] = DEFAULT_VALUE,
+        system_message: DefaultValue | Optional[str] = DEFAULT_VALUE,
+        add_special_tokens: DefaultValue | bool = DEFAULT_VALUE,
+        seq_len: DefaultValue | Optional[int] = DEFAULT_VALUE,
+    ) -> Int[t.Tensor, "batch_size seq_len"]: ...
+
+    @no_type_check
+    @underload
     def process_dataset(
         self,
         hf_raw: List[str],
@@ -507,6 +519,12 @@ class Lens:
                 - Pick the tokenized sentences that have a length of seq_len
                 - Concatenate into one tensor
         """
+        # Validate inputs
+        if len(hf_raw) == 0:
+            raise ValueError("hf_raw cannot be an empty list")
+        if len(hl_raw) == 0:
+            raise ValueError("hl_raw cannot be an empty list")
+        
         max_samples_ = (
             max_samples if max_samples is not None else max(len(hf_raw), len(hl_raw))
         )
@@ -574,6 +592,64 @@ class Lens:
                 hl = t.cat([t.Tensor(p).unsqueeze(0).long() for p in hl_], dim=0)
 
                 return hf, hl
+
+    def process_single_(
+        self,
+        raw: List[str],
+        padding_side: Literal["left", "right"],
+        max_samples: Optional[int],
+        system_message: Optional[str],
+        add_special_tokens: bool,
+        seq_len: Optional[int],
+    ) -> Int[t.Tensor, "batch_size seq_len"]:
+        """
+        Process a single dataset (instead of a pair).
+        Same logic as process_dataset_ but for one input only.
+        """
+        # Validate input
+        if len(raw) == 0:
+            raise ValueError("raw cannot be an empty list")
+        
+        max_samples_ = max_samples if max_samples is not None else len(raw)
+
+        match seq_len:
+            case None:
+                if padding_side is not None:
+                    self.tokenizer.padding_side = padding_side
+
+                if max_samples_ is not None:
+                    raw = raw[:max_samples_]
+
+                raw_ = [
+                    self.apply_chat_template(p, system_message=system_message)
+                    for p in raw
+                ]
+
+                tokens = self.tokenizer(
+                    raw_,
+                    padding=True,
+                    return_tensors="pt",
+                    add_special_tokens=add_special_tokens,
+                ).input_ids
+
+                return tokens
+
+            case _:
+                raw_ = [
+                    tokens
+                    for p in raw
+                    if len(
+                        tokens := self.apply_chat_template(
+                            p, tokenize=True, system_message=system_message
+                        )
+                    )
+                    == seq_len
+                ]
+
+                raw_ = raw_[:max_samples_]
+                tokens = t.cat([t.Tensor(p).unsqueeze(0).long() for p in raw_], dim=0)
+
+                return tokens
 
     @no_type_check
     @underload
